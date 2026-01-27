@@ -5,108 +5,145 @@ import org.w3c.dom.Element
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
-import java.util.*
 import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.transform.OutputKeys
 import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
+import com.owlcode.generatorxml.core.export.StyleRegistry
+import com.owlcode.generatorxml.core.layout.LayoutConfig
+import com.owlcode.generatorxml.core.layout.LayoutEngine
+import com.owlcode.generatorxml.core.layout.LayoutEngineTB
 
 object DrawioExporter {
+
+    private fun extractLayout(ast: Map<String, Any?>): LayoutConfig {
+        val diagramObj = ast["diagram"] as? Map<String, Any?> ?: emptyMap()
+        val layout = diagramObj["layout"] as? Map<String, Any?> ?: emptyMap()
+        val direction = (layout["direction"] as? String) ?: "TB"
+        val spacing = layout["spacing"] as? Map<String, Any?> ?: emptyMap()
+        val spaceX = (spacing["x"] as? Number)?.toInt() ?: 80
+        val spaceY = (spacing["y"] as? Number)?.toInt() ?: 60
+        val nodeConf = layout["node"] as? Map<String, Any?> ?: emptyMap()
+        val nodeW = (nodeConf["width"] as? Number)?.toInt() ?: 180
+        val nodeH = (nodeConf["height"] as? Number)?.toInt() ?: 60
+        return LayoutConfig(direction, spaceX, spaceY, nodeW, nodeH)
+    }
+
     fun exportToDrawio(ast: Map<String, Any?>, outputFile: File): Boolean {
-        try {
-            val docBuilder = DocumentBuilderFactory.newInstance().newDocumentBuilder()
-            val doc = docBuilder.newDocument()
+        return try {
+            val doc = newDocument()
+            val mxfile = createMxfile(doc)
+            val title = ((ast["meta"] as? Map<*, *>)?.get("title") as? String) ?: "Diagram"
+            val diagram = createDiagram(doc, mxfile, title)
+            val mxGraphModel = createGraphModel(doc, diagram)
+            val root = createRoot(doc, mxGraphModel)
+            appendBaseLayer(doc, root)
 
-            // mxfile
-            val mxfile = doc.createElement("mxfile")
-            doc.appendChild(mxfile)
-
-            // diagram
-            val diagram = doc.createElement("diagram")
-            diagram.setAttribute("name", ast["meta"]?.let { (it as Map<*, *>) ["title"] as? String ?: "Diagram" } ?: "Diagram")
-            mxfile.appendChild(diagram)
-
-            // mxGraphModel
-            val mxGraphModel = doc.createElement("mxGraphModel")
-            diagram.appendChild(mxGraphModel)
-
-            // root
-            val root = doc.createElement("root")
-            mxGraphModel.appendChild(root)
-
-            // mxCell 0 (root)
-            val cell0 = doc.createElement("mxCell")
-            cell0.setAttribute("id", "0")
-            root.appendChild(cell0)
-            // mxCell 1 (layer)
-            val cell1 = doc.createElement("mxCell")
-            cell1.setAttribute("id", "1")
-            cell1.setAttribute("parent", "0")
-            root.appendChild(cell1)
-
-            // Nodos
+            val layout = extractLayout(ast)
             val nodes = ast["nodes"] as? List<Map<String, Any?>> ?: emptyList()
-            for (node in nodes) {
-                val mxCell = doc.createElement("mxCell")
-                val id = node["id"] as? String ?: continue
-                val label = node["label"] as? String ?: ""
-                mxCell.setAttribute("id", id)
-                mxCell.setAttribute("value", label)
-                mxCell.setAttribute("vertex", "1")
-                mxCell.setAttribute("parent", "1")
-                mxCell.setAttribute("style", styleForNode(node))
-                // Geometry
-                val geometry = doc.createElement("mxGeometry")
-                geometry.setAttribute("x", (node["hints"] as? Map<*, *>)?.get("col")?.toString() ?: "0")
-                geometry.setAttribute("y", (node["hints"] as? Map<*, *>)?.get("row")?.toString() ?: "0")
-                geometry.setAttribute("width", "180")
-                geometry.setAttribute("height", "60")
-                geometry.setAttribute("as", "geometry")
-                mxCell.appendChild(geometry)
-                root.appendChild(mxCell)
-            }
-
-            // Edges
             val edges = ast["edges"] as? List<Map<String, Any?>> ?: emptyList()
-            for (edge in edges) {
-                val mxCell = doc.createElement("mxCell")
-                val id = edge["id"] as? String ?: continue
-                mxCell.setAttribute("id", id)
-                mxCell.setAttribute("edge", "1")
-                mxCell.setAttribute("parent", "1")
-                mxCell.setAttribute("source", edge["from"] as? String ?: "")
-                mxCell.setAttribute("target", edge["to"] as? String ?: "")
-                mxCell.setAttribute("style", "endArrow=block;" )
-                // Geometry
-                val geometry = doc.createElement("mxGeometry")
-                geometry.setAttribute("relative", "1")
-                geometry.setAttribute("as", "geometry")
-                mxCell.appendChild(geometry)
-                root.appendChild(mxCell)
-            }
 
-            // Guardar XML
-            val transformer = TransformerFactory.newInstance().newTransformer()
-            transformer.setOutputProperty(OutputKeys.INDENT, "yes")
-            transformer.setOutputProperty(OutputKeys.ENCODING, "UTF-8")
-            val source = DOMSource(doc)
-            val result = StreamResult(OutputStreamWriter(FileOutputStream(outputFile), Charsets.UTF_8))
-            transformer.transform(source, result)
-            return true
+            val engine: LayoutEngine = when (layout.direction) {
+                "TB" -> LayoutEngineTB()
+                // future: "LR" -> LayoutEngineLR()
+                else -> LayoutEngineTB()
+            }
+            val positions = engine.computePositions(nodes, edges, layout)
+
+            emitNodes(doc, root, nodes, positions, layout)
+            emitEdges(doc, root, edges)
+
+            writeXml(doc, outputFile)
+            true
         } catch (e: Exception) {
             e.printStackTrace()
-            return false
+            false
         }
     }
 
-    private fun styleForNode(node: Map<String, Any?>): String {
-        return when (node["style"]) {
-            "header" -> "rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;"
-            "warning" -> "rounded=1;fillColor=#fff2cc;strokeColor=#d6b656;"
-            "error" -> "rounded=1;fillColor=#f8cecc;strokeColor=#b85450;"
-            "success" -> "rounded=1;fillColor=#d5e8d4;strokeColor=#82b366;"
-            else -> "rounded=1;fillColor=#ffffff;strokeColor=#000000;"
+    // Document and skeleton
+    private fun newDocument(): Document = DocumentBuilderFactory.newInstance().newDocumentBuilder().newDocument()
+
+    private fun createMxfile(doc: Document): Element = doc.createElement("mxfile").also { doc.appendChild(it) }
+
+    private fun createDiagram(doc: Document, mxfile: Element, name: String): Element =
+        doc.createElement("diagram").also {
+            it.setAttribute("name", name)
+            mxfile.appendChild(it)
         }
+
+    private fun createGraphModel(doc: Document, diagram: Element): Element =
+        doc.createElement("mxGraphModel").also { diagram.appendChild(it) }
+
+    private fun createRoot(doc: Document, mxGraphModel: Element): Element =
+        doc.createElement("root").also { mxGraphModel.appendChild(it) }
+
+    private fun appendBaseLayer(doc: Document, root: Element) {
+        doc.createElement("mxCell").apply { setAttribute("id", "0") }.also { root.appendChild(it) }
+        doc.createElement("mxCell").apply {
+            setAttribute("id", "1")
+            setAttribute("parent", "0")
+        }.also { root.appendChild(it) }
+    }
+
+    // Emitters
+    private fun emitNodes(
+        doc: Document,
+        root: Element,
+        nodes: List<Map<String, Any?>>,
+        positions: Map<String, Pair<Int, Int>>,
+        cfg: LayoutConfig
+    ) {
+        nodes.forEach { node ->
+            val id = node["id"] as? String ?: return@forEach
+            val label = node["label"] as? String ?: ""
+            val mxCell = doc.createElement("mxCell")
+            mxCell.setAttribute("id", id)
+            mxCell.setAttribute("value", label)
+            mxCell.setAttribute("vertex", "1")
+            mxCell.setAttribute("parent", "1")
+            mxCell.setAttribute("style", StyleRegistry.styleForNode(node["style"] as? String, node["kind"] as? String))
+
+            val geometry = doc.createElement("mxGeometry")
+            val p = positions[id] ?: (cfg.padX to cfg.padY)
+            geometry.setAttribute("x", p.first.toString())
+            geometry.setAttribute("y", p.second.toString())
+            geometry.setAttribute("width", cfg.nodeW.toString())
+            geometry.setAttribute("height", cfg.nodeH.toString())
+            geometry.setAttribute("as", "geometry")
+            mxCell.appendChild(geometry)
+            root.appendChild(mxCell)
+        }
+    }
+
+    private fun emitEdges(doc: Document, root: Element, edges: List<Map<String, Any?>>) {
+        edges.forEach { edge ->
+            val id = edge["id"] as? String ?: return@forEach
+            val mxCell = doc.createElement("mxCell")
+            mxCell.setAttribute("id", id)
+            (edge["label"] as? String)?.let { mxCell.setAttribute("value", it) }
+            mxCell.setAttribute("edge", "1")
+            mxCell.setAttribute("parent", "1")
+            mxCell.setAttribute("source", edge["from"] as? String ?: "")
+            mxCell.setAttribute("target", edge["to"] as? String ?: "")
+            mxCell.setAttribute("style", "endArrow=block;")
+            val geometry = doc.createElement("mxGeometry")
+            geometry.setAttribute("relative", "1")
+            geometry.setAttribute("as", "geometry")
+            mxCell.appendChild(geometry)
+            root.appendChild(mxCell)
+        }
+    }
+
+    // Writer
+    private fun writeXml(doc: Document, outputFile: File) {
+        val transformer = TransformerFactory.newInstance().newTransformer().apply {
+            setOutputProperty(OutputKeys.INDENT, "yes")
+            setOutputProperty(OutputKeys.ENCODING, "UTF-8")
+        }
+        val source = DOMSource(doc)
+        val result = StreamResult(OutputStreamWriter(FileOutputStream(outputFile), Charsets.UTF_8))
+        transformer.transform(source, result)
     }
 }

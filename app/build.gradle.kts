@@ -1,3 +1,6 @@
+import java.util.Properties
+import java.io.FileInputStream
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -19,6 +22,18 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        val props = Properties()
+        val localPropsFile = rootProject.file("local.properties")
+        if (localPropsFile.exists()) {
+            FileInputStream(localPropsFile).use { props.load(it) }
+        }
+        val iaEndpointProp = (props.getProperty("IA_ENDPOINT") ?: System.getenv("IA_ENDPOINT") ?: "https://api.openai.com/v1/chat/completions")
+        val openAiKeyProp = (props.getProperty("OPENAI_API_KEY") ?: System.getenv("OPENAI_API_KEY") ?: "")
+
+        buildConfigField("Boolean", "IA_ENABLED", "true")
+        buildConfigField("String", "IA_ENDPOINT", "\"${iaEndpointProp}\"")
+        buildConfigField("String", "OPENAI_API_KEY", "\"${openAiKeyProp}\"")
     }
 
     buildTypes {
@@ -39,6 +54,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     composeOptions {
         // Use BOM already declared in dependencies
@@ -70,4 +86,7 @@ dependencies {
 
     implementation("org.yaml:snakeyaml:2.2")
     implementation("com.google.code.gson:gson:2.10.1")
+
+    implementation("com.squareup.okhttp3:okhttp:4.11.0")
+    implementation("com.squareup.okhttp3:logging-interceptor:4.11.0")
 }
