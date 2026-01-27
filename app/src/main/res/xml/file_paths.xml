@@ -1,0 +1,4 @@
+<paths>
+    <files-path name="export" path="." />
+    <external-path name="external" path="." />
+</paths>
